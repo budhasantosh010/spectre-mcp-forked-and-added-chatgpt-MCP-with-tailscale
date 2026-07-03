@@ -1,0 +1,263 @@
+@startuml
+title Spectre X Research - UML State Machine with Orthogonal Regions
+
+skinparam backgroundColor #ffffff
+skinparam state {
+  BackgroundColor #f9f9f9
+  BorderColor #222222
+  FontColor #111111
+}
+skinparam note {
+  BackgroundColor #fff7d6
+  BorderColor #222222
+}
+
+[*] --> SpectreXResearchSystem
+
+state SpectreXResearchSystem {
+
+  --
+  state "ChatGPT Connector Region" as ChatGPTRegion {
+
+    [*] --> NoConnector
+
+    NoConnector --> OpenAITunnelAttempt : tried OpenAI Secure MCP Tunnel
+
+    state OpenAITunnelAttempt {
+      [*] --> TunnelClientLocalSetup
+      TunnelClientLocalSetup --> TunnelDoctorPassed : doctor passed
+      TunnelDoctorPassed --> TunnelRunWorked : tunnel-client run worked
+      TunnelRunWorked --> ChatGPTNoTunnelsYet : ChatGPT UI showed "No tunnels yet"
+      ChatGPTNoTunnelsYet --> OpenAITunnelRejected : Platform tunnel workspace missing
+    }
+
+    OpenAITunnelRejected --> ServerURLSelected : choose Server URL instead
+
+    ServerURLSelected --> ConnectorCreationFailedOrigin : first create failed
+    ConnectorCreationFailedOrigin --> ConnectorCreationFailedHost : after Origin fix, Host failed
+    ConnectorCreationFailedHost --> ConnectorCreated : Origin + Host fixed, public MCP 200
+
+    ConnectorCreated --> ActionsVisible : ChatGPT listed actions
+    ActionsVisible --> PoolStatusSuccess : pool_status call succeeded
+    PoolStatusSuccess --> GetUserSuccess : @realsanb profile lookup succeeded
+    GetUserSuccess --> ConnectorWorking
+
+    state ConnectorWorking {
+      [*] --> ReadOnlyPermission
+      ReadOnlyPermission --> DevModeVisible
+      DevModeVisible --> ToolsVisible
+      ToolsVisible --> [*]
+    }
+  }
+
+  --
+  state "Public Network / Tailscale Funnel Region" as NetworkRegion {
+
+    [*] --> NoPublicPath
+
+    NoPublicPath --> NormalTailscaleRejected : normal tailnet considered
+
+    note right of NormalTailscaleRejected
+      Normal Tailscale private networking is not enough.
+      ChatGPT is not inside the user's tailnet.
+    end note
+
+    NormalTailscaleRejected --> TailscaleFunnelSelected : need public HTTPS URL
+
+    TailscaleFunnelSelected --> FunnelOff
+    FunnelOff --> FunnelRunning : tailscale funnel 3000
+
+    FunnelRunning --> PublicHealthOK : GET /health returned ok
+    PublicHealthOK --> PublicMCPInitializeFailedHost : public MCP first failed
+    PublicMCPInitializeFailedHost --> PublicMCPInitialize200 : ALLOWED_HOSTS fixed
+
+    PublicMCPInitialize200 --> NetworkWorking
+
+    state NetworkWorking {
+      [*] --> FunnelURLLive
+      FunnelURLLive --> ProxyToLocalhost
+      ProxyToLocalhost --> [*]
+    }
+
+    note right of FunnelRunning
+      Funnel output:
+      https://desktop-fdce9ak.taila47816.ts.net/
+      proxy http://127.0.0.1:3000
+    end note
+  }
+
+  --
+  state "Local MCP Bridge Region" as BridgeRegion {
+
+    [*] --> BridgeMissingOrNotRunning
+
+    BridgeMissingOrNotRunning --> BridgeProjectBuilt : Codex built project
+    BridgeProjectBuilt --> DependenciesSynced : uv sync
+    DependenciesSynced --> EnvCreated : .env created
+    EnvCreated --> BridgeStartAttempt : .\\scripts\\run.ps1
+
+    BridgeStartAttempt --> PortConflict : port 3000 already used
+    PortConflict --> PortConflictFixed : Stop-Process old python PID
+    PortConflictFixed --> BridgeRunning
+
+    BridgeStartAttempt --> BridgeRunning : no port conflict
+
+    BridgeRunning --> LocalHealthOK : GET http://127.0.0.1:3000/health
+    LocalHealthOK --> LocalMCPInitializeFailedOrigin : Origin rejected
+    LocalMCPInitializeFailedOrigin --> LocalMCPInitialize200 : ALLOWED_ORIGINS fixed
+
+    LocalMCPInitialize200 --> BridgeWorking
+
+    state BridgeWorking {
+      [*] --> BoundToLocalhost
+      BoundToLocalhost --> StreamableHTTPReady
+      StreamableHTTPReady --> ReadOnlyProxyToolsExposed
+      ReadOnlyProxyToolsExposed --> [*]
+    }
+
+    note right of BridgeWorking
+      Bridge binds to 127.0.0.1:3000.
+      It exposes /mcp/<secret>/.
+      It proxies allowed read-only tools to Spectre.
+    end note
+  }
+
+  --
+  state "Spectre Account Region" as SpectreRegion {
+
+    [*] --> SpectreMissing
+
+    SpectreMissing --> SpectreInstalled : uv tool install spectre-mcp
+    SpectreInstalled --> SpectreHelpWorks : spectre help
+    SpectreHelpWorks --> SecondaryAccountMissing
+
+    SecondaryAccountMissing --> SecondaryCookiesCollected : auth_token + ct0 copied from browser
+    SecondaryCookiesCollected --> SecondaryAccountAdded : spectre add secondary
+    SecondaryAccountAdded --> SecondaryAccountActive : spectre list/status
+
+    SecondaryAccountActive --> SpectreMCPConnected : bridge connects to Spectre
+    SpectreMCPConnected --> AutoRotateDisabled : set active secondary, disable auto-rotate
+    AutoRotateDisabled --> SpectreWorking
+
+    state SpectreWorking {
+      [*] --> PoolHealthy
+      PoolHealthy --> OneActiveAccount
+      OneActiveAccount --> [*]
+    }
+
+    note right of SecondaryCookiesCollected
+      auth_token and ct0 are secrets.
+      Never paste them into ChatGPT.
+      Only paste into PowerShell Read-Host prompts.
+    end note
+  }
+
+  --
+  state "Security Controls Region" as SecurityRegion {
+
+    [*] --> SecurityDesigned
+
+    SecurityDesigned --> RawSpectreRejected : raw Spectre has write tools
+    RawSpectreRejected --> ReadOnlyBridgeSelected
+
+    ReadOnlyBridgeSelected --> ToolAllowlistActive
+    ToolAllowlistActive --> WriteToolsBlocked
+
+    WriteToolsBlocked --> OriginValidationActive
+    OriginValidationActive --> OriginRejected : Invalid Origin header
+    OriginRejected --> OriginAllowlisted : allow chatgpt.com + chat.openai.com
+
+    OriginAllowlisted --> HostValidationActive
+    HostValidationActive --> HostRejected : Invalid Host header
+    HostRejected --> HostAllowlisted : allow Funnel hostname
+
+    HostAllowlisted --> SecretRouteActive
+    SecretRouteActive --> SecretExposed : route secret appeared in logs/screenshots
+    SecretExposed --> SecretRotationNeeded
+
+    SecretRotationNeeded --> SecurityWorkingAfterRotation : rotate secret, update connector
+
+    state SecurityWorkingAfterRotation {
+      [*] --> NoFullSecretInDocs
+      NoFullSecretInDocs --> NoCookiesInChatGPT
+      NoCookiesInChatGPT --> NoWriteToolsVisible
+      NoWriteToolsVisible --> [*]
+    }
+
+    note right of SecretRouteActive
+      Use /mcp/<secret>/.
+      The trailing slash matters.
+      Without slash, server returned 307 redirect.
+    end note
+  }
+
+  --
+  state "Documentation System Region" as DocsRegion {
+
+    [*] --> DocsNeedCreation
+
+    DocsNeedCreation --> TwoDocsPlanned : text + UML visual memory
+    TwoDocsPlanned --> AppendOnlyRuleCreated
+    AppendOnlyRuleCreated --> BeginnerProofGuideRequired
+    BeginnerProofGuideRequired --> PotholesDocumented
+    PotholesDocumented --> ReproductionGuideDocumented
+    ReproductionGuideDocumented --> DocsCurrent
+
+    state DocsCurrent {
+      [*] --> TextSourceOfTruth
+      TextSourceOfTruth --> VisualStateMachine
+      VisualStateMachine --> FutureSessionTemplate
+      FutureSessionTemplate --> [*]
+    }
+
+    note right of DocsCurrent
+      File 1:
+      docs/01_TASKS_AND_DECISIONS.md
+
+      File 2:
+      docs/02_SYSTEM_STATE_MACHINE.puml
+
+      Append only.
+      Do not delete failed paths.
+    end note
+  }
+}
+
+SpectreXResearchSystem --> CurrentWorkingSystem : all regions reached working state
+
+state CurrentWorkingSystem {
+  [*] --> WorkingArchitecture
+
+  WorkingArchitecture --> ConfirmedChatGPTToolCalls
+
+  ConfirmedChatGPTToolCalls --> NeedsSecretRotation
+
+  NeedsSecretRotation --> LongTermReady : rotate MCP_ROUTE_SECRET and update connector URL
+
+  note right of WorkingArchitecture
+    Working architecture:
+
+    ChatGPT
+    -> Spectre X Research connector
+    -> Tailscale Funnel public HTTPS URL
+    -> local bridge on 127.0.0.1:3000
+    -> /mcp/<secret>/
+    -> Spectre MCP
+    -> secondary X account
+  end note
+
+  note right of ConfirmedChatGPTToolCalls
+    Confirmed:
+    - pool_status success
+    - get_user success
+    - get_user_tweets success
+    - @realsanb profile lookup success
+  end note
+
+  note right of NeedsSecretRotation
+    The route secret appeared in logs/screenshots.
+    Rotate before daily/long-term use.
+  end note
+}
+
+@enduml
